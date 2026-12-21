@@ -11,20 +11,31 @@ interface RuleBasedScript {
     fun onMessageAccepted(index: Int, text: String) {}
 }
 
-/** 기존 Self-Affirmation 스크립트(AffirmationPrompts)를 RuleBasedScript로 감싼 것 */
-class AffirmationScript : RuleBasedScript {
-    private var selectedKeyword: String? = null
+/**
+ * Self-Affirmation 스크립트(AffirmationPrompts)를 RuleBasedScript로 감싼 것.
+ *
+ * @param selectedValues 사전에 고른 가치 목록 (비어 있으면 전체 가치에서 고름)
+ * @param lastValue 직전 개입에서 쓴 가치 (연속 반복을 피하기 위함)
+ * @param onValueChosen 이번 개입에서 쓴 가치를 저장하기 위한 콜백
+ */
+class AffirmationScript(
+    selectedValues: List<String>,
+    lastValue: String? = null,
+    onValueChosen: (String) -> Unit = {}
+) : RuleBasedScript {
+    private val value: String = AffirmationPrompts.pickValue(selectedValues, lastValue)
+        .also(onValueChosen)
+    private val valueSentence: String = AffirmationPrompts.buildValueSentence(value)
+    private val actionTemplate: String = AffirmationPrompts.templateAction.random()
 
     override val maxIndex: Int = AffirmationPrompts.maxIndex
 
-    override fun getPrompt(index: Int): String = AffirmationPrompts.getPrompt(index)
+    override fun getPrompt(index: Int): String = when (index) {
+        0 -> AffirmationPrompts.basePrompts[0] + valueSentence
+        1 -> AffirmationPrompts.basePrompts[1] + actionTemplate + "\n\n" + AffirmationPrompts.ACTION_EXAMPLE
+        else -> AffirmationPrompts.basePrompts.getOrNull(index) ?: ""
+    }
 
     override fun isValidMessage(index: Int, text: String): Boolean =
-        AffirmationPrompts.isValidMessage(index, text, selectedKeyword)
-
-    override fun onMessageAccepted(index: Int, text: String) {
-        if (index == 0) {
-            selectedKeyword = text.replace("\\s".toRegex(), "").removeSuffix(".")
-        }
-    }
+        AffirmationPrompts.isValidMessage(index, text, valueSentence, actionTemplate)
 }

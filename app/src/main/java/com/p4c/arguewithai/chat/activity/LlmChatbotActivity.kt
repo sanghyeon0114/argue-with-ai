@@ -16,8 +16,8 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.p4c.arguewithai.R
-import com.p4c.arguewithai.app.PilotSession
 import com.p4c.arguewithai.chat.ChatAdapter
+import com.p4c.arguewithai.repository.PilotTrialRecorder
 import com.p4c.arguewithai.chat.Message
 import com.p4c.arguewithai.chat.prompts.FallbackQuestions
 import com.p4c.arguewithai.chat.prompts.FirstQuestionCache
@@ -40,6 +40,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import kotlin.random.Random
 
 object LlmChatbotActivityStatus {
     @Volatile var isOpen: Boolean = false
@@ -59,7 +60,8 @@ private data class LlmChatbotState(
     var finalMessageShown: Boolean = false,
     var hasSentResult: Boolean = false,
     var order: Int = 0, // conversation count
-    var index: Int = 0, // question level ( 0, 1, 2, 3 )
+    var index: Int = 0, // 지금 묻고 있는 질문 단계 (0: 앱 실행 의도, 1: 의미성, 2: 감정·후회)
+    var step: Int = 0,  // 몇 번째 질문인지 (0: 질문 1, 1: 질문 2)
     var currentUserMessage: JustificationResult = JustificationResult("", false)
 )
 
@@ -72,15 +74,24 @@ class LlmChatbotActivity : ComponentActivity() {
     private lateinit var adapter: ChatAdapter
 
     private val messages = mutableListOf<Message>()
-    private val maxIndex: Int = 3
+    /**
+     * 질문 2개: 질문 1은 항상 앱 실행 의도(0), 질문 2는 의미성(1)·감정·후회(2) 중 무작위.
+     */
+    private val secondStage: Int = JustificationPrompts.SECOND_STAGES.random(Random.Default)
+    private val stages: List<Int> = listOf(JustificationPrompts.STAGE_INTENT, secondStage)
     private val CACHED_FIRST_MESSAGE_DELAY_MS: Long = 1000L
     private val AI_TIMEOUT_MS: Long = 10_000L
     private val _chatHistory = mutableListOf<Content>()
+    /** 마지막으로 표시한 챗봇 메시지 (판정 AI 에 '직전 질문'으로 넘김) */
+    private var lastBotMessage: String = ""
 
     private val repo = FirestoreJustificationRepository()
 
-    private var state = LlmChatbotState()
-    private lateinit var pilot: PilotSession
+    private var state = LlmChatbotState(index = JustificationPrompts.STAGE_INTENT)
+    /** 사용자가 보낸 메시지 전체의 글자 수(공백 포함). 종료 시 Firestore exit.totalChars 로 저장 */
+    private var totalChars = 0
+    /** 사전 실험 모드일 때 시행 기록(수행 시간·글자 수)을 users/{ID}/Pilot 에 저장 */
+    private val pilotTrial = PilotTrialRecorder("justification")
     private val sessionId: String by lazy {
         intent.getStringExtra("session_id") ?: System.currentTimeMillis().toString()
     }
@@ -99,7 +110,6 @@ class LlmChatbotActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         super.onCreate(savedInstanceState)
-        pilot = PilotSession("justification")
         LlmChatbotActivityStatus.isOpen = true
         setupUI()
         lifecycleScope.launch {
@@ -123,7 +133,8 @@ class LlmChatbotActivity : ComponentActivity() {
     private fun sendFirstChatbotMessage() {
         lifecycleScope.launch {
             try {
-                val cached = FirstQuestionCache.take(this@LlmChatbotActivity)
+                Logger.d("[Justification] stages=$stages")
+                val cached = FirstQuestionCache.take(this@LlmChatbotActivity, JustificationPrompts.STAGE_INTENT)
                 val firstText = if (cached != null) {
                     simulateTypingDelay { delay(CACHED_FIRST_MESSAGE_DELAY_MS); cached }
                 } else {
@@ -136,13 +147,13 @@ class LlmChatbotActivity : ComponentActivity() {
                 }
                 Logger.d("first message source=$source")
                 FirstQuestionCache.refillAsync(this@LlmChatbotActivity)
-                showMessage(Sender.CHATBOT, firstText ?: FallbackQuestions.random(this@LlmChatbotActivity, 0), state.order, state.index, isLlm = firstText != null)
+                showMessage(Sender.CHATBOT, firstText ?: FallbackQuestions.random(this@LlmChatbotActivity, JustificationPrompts.STAGE_INTENT), state.order, state.index, isLlm = firstText != null)
                 state.isUserTurn = true
                 handleTurnTransition()
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Logger.e("[LlmChatbot] first message failed → fallback", e)
-                showMessage(Sender.CHATBOT, FallbackQuestions.random(this@LlmChatbotActivity, 0), state.order, state.index, isLlm = false)
+                showMessage(Sender.CHATBOT, FallbackQuestions.random(this@LlmChatbotActivity, JustificationPrompts.STAGE_INTENT), state.order, state.index, isLlm = false)
                 state.isUserTurn = true
                 updateSendButtonState()
             }
@@ -152,16 +163,25 @@ class LlmChatbotActivity : ComponentActivity() {
     private fun sendChatbotMessage() {
         lifecycleScope.launch {
             try {
-                val currentIdx = state.index.coerceIn(0, maxIndex)
+                val currentIdx = state.index
+                val isLastStep = state.step >= stages.lastIndex
                 val currentOrder = state.order
                 val currentMessage = state.currentUserMessage
 
-                val response = getChatbotMessage { getJustificationResponse(currentIdx, currentMessage.text) }
+                val response = getChatbotMessage { getJustificationResponse(currentIdx, currentMessage.text, isLastStep) }
                 state.currentUserMessage = state.currentUserMessage.copy(score = response.score)
                 if (response.scored) saveScoreInFirebase(response.score, currentOrder)
 
-                if(response.score) { state.index = (state.index + 1).coerceAtMost(maxIndex) }
-                if (state.index >= maxIndex) { state.finalMessageShown = true }
+                // 성의 있는 답: 질문 1 → 질문 2로, 질문 2 → 종료 메시지
+                // 성의 없는 답: 같은 질문을 다시 묻는다 (재질문 횟수 제한 없음)
+                if (response.score) {
+                    if (isLastStep) {
+                        state.finalMessageShown = true
+                    } else {
+                        state.step++
+                        state.index = stages[state.step]
+                    }
+                }
 
                 state.order++
                 showMessage(Sender.CHATBOT, response.text, state.order, state.index, isLlm = response.isLlm)
@@ -219,28 +239,22 @@ class LlmChatbotActivity : ComponentActivity() {
     }
 
     /**
-     * 판정 AI 1개 + 문장 AI 2개(true용 / false용)를 동시에 호출하고, 판정 결과에 맞는 문장을 고른다.
-     * 어느 호출이든 실패(에러·시간 초과·응답 해석 실패)하면 assets 의 대체 질문으로 이어간다.
+     * 판정 AI 1개 + 문장 AI(질문 2로 넘어가는 문장 / 재질문 문장)를 동시에 호출하고, 판정 결과에 맞는 문장을 고른다.
+     *  - 질문 1, 성의 있음 : 질문 2(secondStage)로 넘어가는 문장 (실패하면 FallbackQuestions.next)
+     *  - 질문 2, 성의 있음 : 고정 종료 메시지
+     *  - 성의 없음         : 같은 질문 재질문 (실패하면 assets 대체 질문)
      *  - 판정 실패 : 대화가 멈추지 않도록 통과(true)로 처리 (scored = false 로 표시, Firestore 에 기록하지 않음)
-     *  - 문장 실패 : 다음에 보여줄 단계의 대체 질문 (true → 다음 단계, false → 같은 단계)
      */
-    private suspend fun getJustificationResponse(currentIdx: Int, prevMessage: String): JustificationResult = supervisorScope {
-        if (currentIdx >= maxIndex) {
-            return@supervisorScope JustificationResult(JustificationPrompts.FINAL_MESSAGE, true, isLlm = false)
-        }
-
-        // 마지막 단계를 통과하면 AI 문장 대신 고정 종료 메시지를 쓰므로 통과용 문장을 만들지 않는다.
-        val isLastStage = currentIdx == maxIndex - 1
-
-        val scoring = async { callAi("scoring") { getScoringResponse(JustificationPrompts.scoringPrompt(prevMessage)) } }
-        val passReply = if (isLastStage) null else async { callAi("reply:pass") { getChatResponse(JustificationPrompts.replyPrompt(currentIdx, prevMessage, passed = true)) } }
-        val retryReply = async { callAi("reply:retry") { getChatResponse(JustificationPrompts.replyPrompt(currentIdx, prevMessage, passed = false)) } }
+    private suspend fun getJustificationResponse(currentIdx: Int, prevMessage: String, isLastStep: Boolean): JustificationResult = supervisorScope {
+        val scoring = async { callAi("scoring") { getScoringResponse(JustificationPrompts.scoringPrompt(lastBotMessage, prevMessage)) } }
+        val nextReply = if (isLastStep) null else async { callAi("reply:next") { getChatResponse(JustificationPrompts.nextPrompt(prevMessage, secondStage)) } }
+        val retryReply = async { callAi("reply:retry") { getChatResponse(JustificationPrompts.retryPrompt(currentIdx, prevMessage)) } }
 
         val scoringResult = scoring.await()
         val score = scoringResult?.score ?: true
-        Logger.d("[Justification] idx=$currentIdx score=$score scored=${scoringResult != null}")
+        Logger.d("[Justification] idx=$currentIdx last=$isLastStep score=$score scored=${scoringResult != null}")
 
-        if (score && isLastStage) {
+        if (score && isLastStep) {
             retryReply.cancel()
             return@supervisorScope JustificationResult(
                 text = JustificationPrompts.FINAL_MESSAGE,
@@ -252,27 +266,23 @@ class LlmChatbotActivity : ComponentActivity() {
 
         val text = if (score) {
             retryReply.cancel()
-            passReply?.await()?.text
+            nextReply?.await()?.text
         } else {
-            passReply?.cancel()
+            nextReply?.cancel()
             retryReply.await()?.text
         }
-
-        val nextStage = if (score) currentIdx + 1 else currentIdx
-        if (text == null) Logger.w("[Justification] reply failed → fallback (stage=$nextStage)")
+        if (text == null) Logger.w("[Justification] reply failed → fallback (score=$score)")
 
         JustificationResult(
-            text = text ?: fallbackText(nextStage),
+            text = text ?: if (score) FallbackQuestions.next(this@LlmChatbotActivity, secondStage) else fallbackText(currentIdx),
             score = score,
             scored = scoringResult != null,
             isLlm = text != null
         )
     }
 
-    /** stage 0~2 → q1~q3 중 무작위 질문, 모든 단계를 통과한 경우 → 고정 종료 메시지 */
-    private fun fallbackText(stage: Int): String =
-        if (stage >= maxIndex) JustificationPrompts.FINAL_MESSAGE
-        else FallbackQuestions.random(this, stage)
+    /** 같은 단계 재질문용 대체 질문 (stage 0~2 → q1~q3) */
+    private fun fallbackText(stage: Int): String = FallbackQuestions.random(this, stage)
 
     /** AI 호출을 시간 제한과 함께 실행한다. 에러·시간 초과·해석 실패면 null. */
     private suspend fun <T : Any> callAi(tag: String, block: suspend () -> T?): T? {
@@ -290,7 +300,7 @@ class LlmChatbotActivity : ComponentActivity() {
 
     /** 문장 AI 응답. 비어 있거나 해석에 실패하면 null. */
     private suspend fun getChatResponse(prompt: String): ChatContract.Type? {
-        val response = chatClient.generateResponse(prompt, _chatHistory)
+        val response = chatClient.generateResponse(prompt, historyForPrompt())
         val raw = response.text ?: return null
         return runCatching {
             JSONObject(raw).getString(ChatContract.FIELD_TEXT).trim()
@@ -301,7 +311,8 @@ class LlmChatbotActivity : ComponentActivity() {
 
     /** 판정 AI 응답. 해석에 실패하면 null. */
     private suspend fun getScoringResponse(prompt: String): ScoringContract.Type? {
-        val response = scoringClient.generateResponse(prompt, _chatHistory)
+        // 질문·답이 프롬프트에 모두 들어 있으므로 대화 기록 없이 단독 호출
+        val response = scoringClient.generateResponse(prompt, emptyList())
         val raw = response.text ?: return null
         return runCatching {
             ScoringContract.Type(score = JSONObject(raw).getBoolean(ScoringContract.FIELD_SCORE))
@@ -326,7 +337,7 @@ class LlmChatbotActivity : ComponentActivity() {
                 return
             }
             InputDecision.Accept -> {
-                pilot.onUserMessage(text)
+                totalChars += text.length
                 etMessage.setText("")
                 updateSendButtonState()
                 sendUserMessage(text)
@@ -348,8 +359,25 @@ class LlmChatbotActivity : ComponentActivity() {
 
         //printChatHistory() // DEBUG CODE
         saveChatInFirebase(sender, text, order, questionIdx, isLlm)
+        pilotTrial.onMessage(sender, text, questionIdx = questionIdx, isLlm = isLlm)
     }
+    /**
+     * 문장 AI 에 넘길 대화 기록. Gemini 대화는 user 로 시작해 user/model 이 번갈아야 하므로 정리한다.
+     *  - 맨 앞이 챗봇(model) 메시지면 앞에 대화 시작을 알리는 user 메시지를 하나 둔다
+     *  - 맨 끝의 참가자 답(user)은 뺀다: 답은 프롬프트([이전 대답 내용])에 이미 들어 있고,
+     *    그대로 두면 프롬프트(user)와 user 메시지가 연달아 온다
+     */
+    private fun historyForPrompt(): List<Content> {
+        val list = _chatHistory.toMutableList()
+        while (list.isNotEmpty() && list.last().role == "user") list.removeAt(list.lastIndex)
+        if (list.firstOrNull()?.role == "model") {
+            list.add(0, content(role = "user") { text("(숏폼 시청이 이어져 대화를 시작합니다)") })
+        }
+        return list
+    }
+
     private fun addMessageInList(sender: Sender, text: String) {
+        if (sender == Sender.CHATBOT) lastBotMessage = text
         val role = if (sender == Sender.USER) "user" else "model"
         _chatHistory.add(content(role = role) { text(text) })
     }
@@ -483,7 +511,8 @@ class LlmChatbotActivity : ComponentActivity() {
                     sessionId = sessionId,
                     finished = finished,
                     method = method,
-                    note = reason
+                    note = reason,
+                    totalChars = totalChars
                 )
             }.onFailure { it.printStackTrace() }
         }
@@ -494,7 +523,7 @@ class LlmChatbotActivity : ComponentActivity() {
             })
             state.hasSentResult = true
         }
-        pilot.finish(this, reason)
+        pilotTrial.finish(this, totalChars, reason)
         finish()
     }
 
@@ -512,4 +541,4 @@ class LlmChatbotActivity : ComponentActivity() {
         }
         if (isFinishing) LlmChatbotActivityStatus.isOpen = false
     }
-}
+}

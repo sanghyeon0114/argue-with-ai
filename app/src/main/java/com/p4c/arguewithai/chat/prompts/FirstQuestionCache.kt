@@ -1,6 +1,8 @@
 package com.p4c.arguewithai.chat.prompts
 
 import android.content.Context
+import com.p4c.arguewithai.app.ExperimentModePrefs
+import com.p4c.arguewithai.app.Stage
 import com.p4c.arguewithai.platform.ai.chat.ChatAIClient
 import com.p4c.arguewithai.platform.ai.chat.ChatContract
 import com.p4c.arguewithai.utils.Logger
@@ -13,27 +15,29 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Justification 첫 질문(질문 1: 앱 실행 의도 확인)을 미리 만들어 두는 캐시.
+ * LLM 응답을 기다리지 않고 바로 보여 주기 위해 [TARGET_SIZE]개를 채워 둔다.
+ */
 object FirstQuestionCache {
     private const val PREFS = "first_question_cache"
-    private const val KEY_QUEUE = "queue"
-    private const val KEY_LAST_USED = "last_used"
+    private fun keyQueue(stage: Int) = "queue_$stage"
+    private fun keyLastUsed(stage: Int) = "last_used_$stage"
     private const val TARGET_SIZE = 2
-    private const val LLM_INTERVENTION_TYPE = 2
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val refillMutex = Mutex()
     private val lock = Any()
 
-    fun take(context: Context): String? = synchronized(lock) {
+    fun take(context: Context, stage: Int): String? = synchronized(lock) {
         val prefs = prefs(context)
-        val queue = readQueue(context)
+        val queue = readQueue(context, stage)
         if (queue.isEmpty()) return null
         val first = queue.removeAt(0)
         prefs.edit()
-            .putString(KEY_QUEUE, JSONArray(queue).toString())
-            .putString(KEY_LAST_USED, first)
+            .putString(keyQueue(stage), JSONArray(queue).toString())
+            .putString(keyLastUsed(stage), first)
             .apply()
-        Logger.d("[FirstQuestionCache] take (remaining=${queue.size})")
+        Logger.d("[FirstQuestionCache] take stage=$stage (remaining=${queue.size})")
         first
     }
 
@@ -47,14 +51,16 @@ object FirstQuestionCache {
         refillMutex.withLock {
             try {
                 val client = ChatAIClient(JustificationPrompts.SYSTEM_PROMPT)
-                while (readQueue(context).size < TARGET_SIZE) {
-                    val text = generate(client, avoid = avoidList(context)) ?: break
-                    synchronized(lock) {
-                        val queue = readQueue(context)
-                        queue.add(text)
-                        prefs(context).edit().putString(KEY_QUEUE, JSONArray(queue).toString()).apply()
+                for (stage in listOf(JustificationPrompts.STAGE_INTENT)) {
+                    while (readQueue(context, stage).size < TARGET_SIZE) {
+                        val text = generate(client, stage, avoid = avoidList(context, stage)) ?: break
+                        synchronized(lock) {
+                            val queue = readQueue(context, stage)
+                            queue.add(text)
+                            prefs(context).edit().putString(keyQueue(stage), JSONArray(queue).toString()).apply()
+                        }
+                        Logger.d("[FirstQuestionCache] stored stage=$stage (size=${readQueue(context, stage).size})")
                     }
-                    Logger.d("[FirstQuestionCache] stored (size=${readQueue(context).size})")
                 }
             } catch (e: Exception) {
                 Logger.e("[FirstQuestionCache] refill failed", e)
@@ -62,7 +68,7 @@ object FirstQuestionCache {
         }
     }
 
-    private suspend fun generate(client: ChatAIClient, avoid: List<String>): String? {
+    private suspend fun generate(client: ChatAIClient, stage: Int, avoid: List<String>): String? {
         val prompt = buildString {
             append(JustificationPrompts.startPrompt())
             if (avoid.isNotEmpty()) {
@@ -75,13 +81,13 @@ object FirstQuestionCache {
         return text?.takeIf { it.isNotEmpty() }
     }
 
-    private fun avoidList(context: Context): List<String> = synchronized(lock) {
-        val lastUsed = prefs(context).getString(KEY_LAST_USED, null)
-        readQueue(context) + listOfNotNull(lastUsed)
+    private fun avoidList(context: Context, stage: Int): List<String> = synchronized(lock) {
+        val lastUsed = prefs(context).getString(keyLastUsed(stage), null)
+        readQueue(context, stage) + listOfNotNull(lastUsed)
     }
 
-    private fun readQueue(context: Context): MutableList<String> {
-        val raw = prefs(context).getString(KEY_QUEUE, null) ?: return mutableListOf()
+    private fun readQueue(context: Context, stage: Int): MutableList<String> {
+        val raw = prefs(context).getString(keyQueue(stage), null) ?: return mutableListOf()
         return runCatching {
             val arr = JSONArray(raw)
             MutableList(arr.length()) { arr.getString(it) }
@@ -89,8 +95,7 @@ object FirstQuestionCache {
     }
 
     private fun isLlmCondition(context: Context): Boolean =
-        context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-            .getInt("intervention_type", 0) == LLM_INTERVENTION_TYPE
+        ExperimentModePrefs.activeIntervention(context) == Stage.JUSTIFICATION
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

@@ -1,5 +1,6 @@
 package com.p4c.arguewithai.app
 
+import com.p4c.arguewithai.repository.ParticipantId
 import android.app.AlertDialog
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -32,7 +33,7 @@ class NasaTlxActivity : ComponentActivity() {
         Item("신체적 요구", "과제가 신체적으로 얼마나 힘들었습니까?", "매우 낮음", "매우 높음"),
         Item("시간적 요구", "과제를 하는 동안 시간에 얼마나 쫓기거나 서둘렀습니까?", "매우 낮음", "매우 높음"),
         Item("수행도", "요구받은 과제를 얼마나 성공적으로 해냈습니까?", "완벽함", "실패"),
-        Item("노력", "그 정도의 수행 수준을 얻기 위해 얼마나 열심히 노력해야 했습니까?", "매우 낮음", "매우 높음"),
+        Item("노력", "원하는 수행 수준을 얻기 위해 얼마나 열심히 노력해야 했습니까?", "매우 낮음", "매우 높음"),
         Item("좌절감", "과제를 하는 동안 얼마나 불안하고, 의욕이 꺾이고, 짜증 나고, 스트레스를 받고, 성가셨습니까?", "매우 낮음", "매우 높음"),
     )
     private val conditions = listOf("baseline", "affirmation", "justification")
@@ -63,7 +64,7 @@ class NasaTlxActivity : ComponentActivity() {
         content.addView(text("대상자", 15f, navy, bold = true))
         etParticipant = EditText(this).apply {
             hint = "예: P01"
-            setText(PilotPrefs.getCurrentParticipant(this@NasaTlxActivity))
+            setText(ParticipantId.currentOrNull().orEmpty())
             setTextColor(navy)
         }
         content.addView(etParticipant)
@@ -71,7 +72,13 @@ class NasaTlxActivity : ComponentActivity() {
         // 개입 조건
         content.addView(text("개입 조건", 15f, navy, bold = true).apply { setPadding(0, dp(12), 0, 0) })
         rgCondition = RadioGroup(this).apply { orientation = RadioGroup.HORIZONTAL }
-        val lastCondition = PilotPrefs.getAll(this).lastOrNull()?.condition
+        // 현재 실험 단계의 개입을 기본 선택 (Baseline 이면 선택 없음)
+        val lastCondition = when (InterventionPrefs.getStage(this)) {
+            Stage.NUMBER_INPUT -> "baseline"
+            Stage.AFFIRMATION -> "affirmation"
+            Stage.JUSTIFICATION -> "justification"
+            Stage.BASELINE -> null
+        }
         conditions.forEach { c ->
             val rb = RadioButton(this).apply {
                 id = View.generateViewId()

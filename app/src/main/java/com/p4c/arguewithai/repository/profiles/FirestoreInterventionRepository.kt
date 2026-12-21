@@ -4,21 +4,18 @@ import com.p4c.arguewithai.repository.ParticipantId
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.p4c.arguewithai.app.ExperimentMode
+import com.p4c.arguewithai.app.Stage
 import com.p4c.arguewithai.repository.FirebaseConfig
 import kotlinx.coroutines.tasks.await
-import com.p4c.arguewithai.utils.SystemTimeProvider
-import com.p4c.arguewithai.utils.TimeProvider
 
-class FirestoreInterventionRepository(
-    private val time: TimeProvider = SystemTimeProvider()
-) {
+class FirestoreInterventionRepository {
     private val db = FirebaseFirestore.getInstance()
-    private val auth get() = FirebaseAuth.getInstance()
 
     /** 문서 ID = 참여자 ID (P1~PN) */
     private fun uid(): String = ParticipantId.current()
@@ -26,56 +23,32 @@ class FirestoreInterventionRepository(
     private fun userDoc() =
         db.collection(FirebaseConfig.ROOT_COLLECTION).document(uid())
 
-    private fun nowTimestamp(): Timestamp {
-        val ms = time.nowMs()
-        return Timestamp(ms / 1000, ((ms % 1000) * 1_000_000).toInt())
+    /**
+     * 기기의 현재 단계를 기록한다.
+     * Firestore: users/{참여자 ID}.intervention = { stage, stageLabel, enabled, updatedAt, source }
+     * (예전 주차 모델의 week / type 필드는 지운다)
+     */
+    suspend fun setStage(stage: Stage, source: String) {
+        userDoc().set(stageData(stage, source), SetOptions.merge()).await()
     }
 
-    /**
-     * 실험 주차를 저장한다. enabled 는 2주차일 때만 true.
-     * Firestore: users/{참여자 ID}.intervention = { week, enabled, updatedAt }
-     */
-    suspend fun setWeek(week: Int) {
-        require(week in 1..3) { "week must be 1..3 but was $week" }
+    /** 실험 모드 기록. Firestore: users/{참여자 ID}.experiment = { mode, updatedAt } */
+    suspend fun setExperimentMode(mode: ExperimentMode) {
         val data = mapOf(
-            "intervention" to mapOf(
-                "week" to week,
-                "enabled" to (week == 2),
-                "updatedAt" to nowTimestamp()
+            "experiment" to mapOf(
+                "mode" to mode.key,
+                "updatedAt" to FieldValue.serverTimestamp()
             )
         )
-
         userDoc().set(data, SetOptions.merge()).await()
     }
 
-    /**
-     * 저장된 주차를 반환한다. week 필드가 없는 예전 문서는 enabled 값으로 유추(true=2, false=1).
-     */
-    suspend fun getWeekOrNull(): Int? {
+    /** 저장된 단계. 없거나 예전 주차 모델 문서면 null. */
+    suspend fun getStageOrNull(): Stage? {
         val snap = userDoc().get().await()
         @Suppress("UNCHECKED_CAST")
         val intervention = snap.get("intervention") as? Map<String, Any> ?: return null
-        val week = (intervention["week"] as? Long)?.toInt()
-        if (week != null && week in 1..3) return week
-        return (intervention["enabled"] as? Boolean)?.let { if (it) 2 else 1 }
-    }
-
-    suspend fun setInterventionType(type: Int) {
-        val data = mapOf(
-            "intervention" to mapOf(
-                "type" to type,
-                "updatedAt" to nowTimestamp()
-            )
-        )
-
-        userDoc().set(data, SetOptions.merge()).await()
-    }
-
-    suspend fun getInterventionTypeOrNull(): Int? {
-        val snap = userDoc().get().await()
-        @Suppress("UNCHECKED_CAST")
-        val intervention = snap.get("intervention") as? Map<String, Any>
-        return (intervention?.get("type") as? Long)?.toInt()
+        return Stage.fromNumber((intervention["stage"] as? Long)?.toInt())
     }
 
     fun Context.isOnline(): Boolean {
@@ -86,7 +59,7 @@ class FirestoreInterventionRepository(
     }
 
     suspend fun syncLocalFromRemoteIfExists(context: Context) {
-        val user = FirebaseAuth.getInstance().currentUser ?: return
+        FirebaseAuth.getInstance().currentUser ?: return
         val docRef = db.collection(FirebaseConfig.ROOT_COLLECTION).document(ParticipantId.current())
 
         try {
@@ -96,5 +69,20 @@ class FirestoreInterventionRepository(
             }
         } catch (_: Exception) {
         }
+    }
+
+    companion object {
+        /** users/{ID} 에 merge 로 쓸 intervention 필드. RemoteStageController 도 같은 형태로 쓴다. */
+        fun stageData(stage: Stage, source: String): Map<String, Any> = mapOf(
+            "intervention" to mapOf(
+                "stage" to stage.number,
+                "stageLabel" to stage.label,
+                "enabled" to stage.hasIntervention,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "source" to source,          // remote / code / settings / init
+                "week" to FieldValue.delete(),
+                "type" to FieldValue.delete()
+            )
+        )
     }
 }

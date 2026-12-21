@@ -6,7 +6,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ResultReceiver
-import com.p4c.arguewithai.app.InterventionPrefs
+import com.p4c.arguewithai.app.ExperimentModePrefs
+import com.p4c.arguewithai.app.Stage
 import com.p4c.arguewithai.chat.activity.LlmChatbotActivity
 import com.p4c.arguewithai.chat.activity.RuleBasedChatbotActivity
 import com.p4c.arguewithai.repository.SessionId
@@ -27,10 +28,8 @@ class Prompt(
     }
 
     fun show(sessionId: SessionId?): Boolean {
-        if (!InterventionPrefs.isEnabled(context)) {
-            //Logger.d("❌ showPrompt: intervention disabled, skip")
-            return false
-        }
+        // 사전 실험: 선택한 과제 / 실험: 현재 단계 (Baseline 이면 개입 없음)
+        val intervention = ExperimentModePrefs.activeIntervention(context) ?: return false
         if (sessionId != null && sessionId == lastShownSessionId) {
             //Logger.d("❌ showPrompt: already shown for sessionId=$sessionId, skip")
             return true
@@ -38,16 +37,13 @@ class Prompt(
 
         lastShownSessionId = sessionId
 
-        val prefs = context.getSharedPreferences("app_prefs", Context.MODE_PRIVATE)
-        val interventionType = prefs.getInt("intervention_type", 0)
-
-        // 0: Number Input Task (baseline), 1: Self-Affirmation, 2: Self-Justification
-        val i = when (interventionType) {
-            2 -> Intent(context, LlmChatbotActivity::class.java)
-            1 -> Intent(context, RuleBasedChatbotActivity::class.java)
+        val i = when (intervention) {
+            Stage.JUSTIFICATION -> Intent(context, LlmChatbotActivity::class.java)
+            Stage.AFFIRMATION -> Intent(context, RuleBasedChatbotActivity::class.java)
                 .putExtra(RuleBasedChatbotActivity.EXTRA_SCRIPT, RuleBasedChatbotActivity.SCRIPT_AFFIRMATION)
-            else -> Intent(context, RuleBasedChatbotActivity::class.java)
+            Stage.NUMBER_INPUT -> Intent(context, RuleBasedChatbotActivity::class.java)
                 .putExtra(RuleBasedChatbotActivity.EXTRA_SCRIPT, RuleBasedChatbotActivity.SCRIPT_NUMBER_INPUT)
+            Stage.BASELINE -> return false
         }
 
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

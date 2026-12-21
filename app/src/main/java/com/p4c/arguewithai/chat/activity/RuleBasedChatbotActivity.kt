@@ -16,8 +16,9 @@ import androidx.recyclerview.widget.RecyclerView
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.p4c.arguewithai.R
-import com.p4c.arguewithai.app.PilotSession
+import com.p4c.arguewithai.app.OnboardingPrefs
 import com.p4c.arguewithai.chat.ChatAdapter
+import com.p4c.arguewithai.repository.PilotTrialRecorder
 import com.p4c.arguewithai.chat.Message
 import com.p4c.arguewithai.chat.ui.*
 import com.p4c.arguewithai.repository.intervention.ExitMethod
@@ -68,7 +69,11 @@ class RuleBasedChatbotActivity : ComponentActivity() {
     private val script: RuleBasedScript by lazy {
         when (scriptType) {
             SCRIPT_NUMBER_INPUT -> NumberInputScript()
-            else -> AffirmationScript()
+            else -> AffirmationScript(
+                selectedValues = OnboardingPrefs.getAffirmationValues(this),
+                lastValue = OnboardingPrefs.getLastAffirmationValue(this),
+                onValueChosen = { OnboardingPrefs.setLastAffirmationValue(this, it) }
+            )
         }
     }
     private val repo: RuleBasedChatRepository by lazy {
@@ -79,7 +84,10 @@ class RuleBasedChatbotActivity : ComponentActivity() {
     }
 
     private var state = RuleBasedChatbotState()
-    private lateinit var pilot: PilotSession
+    /** 사용자가 보낸 메시지 전체의 글자 수(공백 포함). 종료 시 Firestore exit.totalChars 로 저장 */
+    private var totalChars = 0
+    /** 사전 실험 모드일 때 시행 기록(수행 시간·글자 수)을 users/{ID}/Pilot 에 저장 */
+    private lateinit var pilotTrial: PilotTrialRecorder
     private val sessionId: String by lazy {
         intent.getStringExtra("session_id") ?: System.currentTimeMillis().toString()
     }
@@ -96,7 +104,7 @@ class RuleBasedChatbotActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         super.onCreate(savedInstanceState)
-        pilot = PilotSession(if (scriptType == SCRIPT_NUMBER_INPUT) "baseline" else "affirmation")
+        pilotTrial = PilotTrialRecorder(if (scriptType == SCRIPT_NUMBER_INPUT) "number_input" else "affirmation")
         RuleBasedChatbotActivityStatus.isOpen = true
         setupUI()
         lifecycleScope.launch {
@@ -172,7 +180,7 @@ class RuleBasedChatbotActivity : ComponentActivity() {
                 return
             }
             InputDecision.Accept -> {
-                pilot.onUserMessage(text)
+                totalChars += text.length
                 script.onMessageAccepted(currentIdx, text)
                 etMessage.setText("")
                 updateSendButtonState(currentIdx)
@@ -195,6 +203,7 @@ class RuleBasedChatbotActivity : ComponentActivity() {
 
         val index = (messages.size - 1) / 2
         saveChatInFirebase(sender, text, index)
+        pilotTrial.onMessage(sender, text, questionIdx = index)
     }
     private fun addMessageInList(sender: Sender, text: String) {
         val role = if (sender == Sender.USER) "user" else "model"
@@ -322,7 +331,8 @@ class RuleBasedChatbotActivity : ComponentActivity() {
                     sessionId = sessionId,
                     finished = finished,
                     method = method,
-                    note = reason
+                    note = reason,
+                    totalChars = totalChars
                 )
             }.onFailure { it.printStackTrace() }
         }
@@ -333,7 +343,7 @@ class RuleBasedChatbotActivity : ComponentActivity() {
             })
             state.hasSentResult = true
         }
-        pilot.finish(this, reason)
+        pilotTrial.finish(this, totalChars, reason)
         finish()
     }
 

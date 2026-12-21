@@ -4,5 +4,6 @@ package com.p4c.arguewithai.repository.intervention
 interface RuleBasedChatRepository {
     suspend fun logStart(sessionId: String)
     suspend fun updateMessage(sessionId: String, sender: Sender, text: String, order: Int)
-    suspend fun logExit(sessionId: String, finished: Boolean, method: ExitMethod, note: String? = null)
+    /** @param totalChars 사용자가 보낸 메시지 전체의 글자 수(공백 포함) */
+    suspend fun logExit(sessionId: String, finished: Boolean, method: ExitMethod, note: String? = null, totalChars: Int? = null)
 }

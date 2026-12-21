@@ -16,7 +16,9 @@ data class ShortformSession(
     val endEpoch: Long? = null,
     val day: String? = null,
     val app: String? = null,
-    val week: Int? = null
+    val stage: Int? = null,
+    val mode: String? = null,
+    val passiveSec: Long? = null
 ) {
     companion object Fields {
         const val START_TIME = "startTime"
@@ -26,7 +28,15 @@ data class ShortformSession(
         const val END_EPOCH = "endEpoch"
         const val DAY = "day"
         const val APP = "app"
-        const val WEEK = "week"
+        const val STAGE = "stage"
+        /** 실험 모드: pretest(사전 실험) / experiment(실험). 분석 시 pretest 세션은 제외 */
+        const val MODE = "mode"
+        /**
+         * 세션 중 실제 passive 시청 시간(초). 세션 시간(durationSec)에는 DM·Search 같은 active 화면도
+         * 포함되므로, 분석의 passive usage time 은 이 값을 쓴다.
+         * passive 판정은 각 Tracker 의 PASSIVE_SCREEN 기준(PassiveDetectionResult.isPassive)을 그대로 따른다.
+         */
+        const val PASSIVE_SEC = "passiveSec"
     }
 }
 
@@ -82,8 +92,8 @@ data class KeyboardUsageSummary(
 )
 
 interface SessionRepository {
-    suspend fun startSession(app: String, week: Int): SessionId
-    suspend fun endSession(sessionId: SessionId): ShortformSession
+    suspend fun startSession(app: String, stage: Int, mode: String): SessionId
+    suspend fun endSession(sessionId: SessionId, passiveMs: Long): ShortformSession
     suspend fun saveScreenUsage(sessionId: SessionId, screens: List<ScreenUsageSummary>)
     suspend fun saveKeyboardUsage(sessionId: SessionId, keyboardUsages: List<KeyboardUsageSummary>)
 }
@@ -103,29 +113,24 @@ class FirestoreSessionRepository(
     }
 
     /**
-     * instagram / youtube 세션은 주차별로 구분해서 저장한다.
-     *   users/{참여자 ID}/instagram_sessions/week{N}/sessions/{sessionId}
-     *   users/{참여자 ID}/youtube_sessions/week{N}/sessions/{sessionId}
-     * 그 외 앱은 기존 경로(users/{참여자 ID}/sessions/{sessionId})를 그대로 사용한다.
+     * 세션은 현장 실험 데이터(Field) 아래에 앱 종류·실험 단계별로 구분해서 저장한다.
+     *   users/{참여자 ID}/Field/instagram_sessions/stage{N}/{sessionId}
+     *   users/{참여자 ID}/Field/youtube_sessions/stage{N}/{sessionId}
+     *   users/{참여자 ID}/Field/sessions/stage{N}/{sessionId}        (그 외 앱)
      */
-    private fun sessionsCollection(app: String, week: Int) =
-        db.collection(FirebaseConfig.ROOT_COLLECTION).document(uid()).let { userDoc ->
-            when (app.lowercase()) {
-                "instagram", "youtube" ->
-                    userDoc.collection(sessionsCollectionName(app))
-                        .document(FirebaseConfig.weekDocId(week))
-                        .collection(FirebaseConfig.User.SESSIONS)
-                else -> userDoc.collection(sessionsCollectionName(app))
-            }
-        }
+    private fun sessionsCollection(app: String, stage: Int) =
+        db.collection(FirebaseConfig.ROOT_COLLECTION).document(uid())
+            .collection(FirebaseConfig.FIELD)
+            .document(sessionsCollectionName(app))
+            .collection(FirebaseConfig.stageDocId(stage))
 
     private fun screensCollection(sessionId: SessionId) =
-        sessionsCollection(sessionId.app, sessionId.week).document(sessionId.value).collection(FirebaseConfig.User.Sessions.SCREENS)
+        sessionsCollection(sessionId.app, sessionId.stage).document(sessionId.value).collection(FirebaseConfig.User.Sessions.SCREENS)
 
     private fun keyboardCollection(sessionId: SessionId) =
-        sessionsCollection(sessionId.app, sessionId.week).document(sessionId.value).collection(FirebaseConfig.User.Sessions.KEYBOARD)
+        sessionsCollection(sessionId.app, sessionId.stage).document(sessionId.value).collection(FirebaseConfig.User.Sessions.KEYBOARD)
 
-    override suspend fun startSession(app: String, week: Int): SessionId {
+    override suspend fun startSession(app: String, stage: Int, mode: String): SessionId {
         val startMs = time.nowMs()
 
         val data = hashMapOf(
@@ -135,16 +140,17 @@ class FirestoreSessionRepository(
             ShortformSession.START_EPOCH to startMs,
             ShortformSession.DAY to time.dayUTC(startMs),
             ShortformSession.APP to app,
-            ShortformSession.WEEK to week
+            ShortformSession.STAGE to stage,
+            ShortformSession.MODE to mode
         )
 
-        val ref = sessionsCollection(app, week).add(data).await()
-        return SessionId(ref.id, app, week)
+        val ref = sessionsCollection(app, stage).add(data).await()
+        return SessionId(ref.id, app, stage)
     }
 
-    override suspend fun endSession(sessionId: SessionId): ShortformSession {
+    override suspend fun endSession(sessionId: SessionId, passiveMs: Long): ShortformSession {
         val endMs = time.nowMs()
-        val ref = sessionsCollection(sessionId.app, sessionId.week).document(sessionId.value)
+        val ref = sessionsCollection(sessionId.app, sessionId.stage).document(sessionId.value)
 
         return db.runTransaction { tx ->
             val snap = tx.get(ref)
@@ -152,13 +158,16 @@ class FirestoreSessionRepository(
 
             val startMs = snap.getLong(ShortformSession.START_EPOCH) ?: endMs
             val duration = ((endMs - startMs) / 1000).coerceAtLeast(0)
+            // passive 시간은 세션 시간을 넘을 수 없다
+            val passiveSec = (passiveMs / 1000).coerceIn(0, duration)
 
             tx.update(
                 ref,
                 mapOf(
                     ShortformSession.END_TIME to Timestamp(Date(endMs)),
                     ShortformSession.END_EPOCH to endMs,
-                    ShortformSession.DURATION_SEC to duration
+                    ShortformSession.DURATION_SEC to duration,
+                    ShortformSession.PASSIVE_SEC to passiveSec
                 )
             )
 
@@ -170,7 +179,8 @@ class FirestoreSessionRepository(
                 endEpoch = endMs,
                 day = snap.getString(ShortformSession.DAY),
                 app = snap.getString(ShortformSession.APP),
-                week = sessionId.week
+                stage = sessionId.stage,
+                passiveSec = passiveSec
             )
         }.await()
     }

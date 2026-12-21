@@ -79,128 +79,6 @@
                 android:orientation="vertical"
                 android:padding="16dp">
 
-                <RelativeLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_centerVertical="true"
-                        android:layout_alignParentStart="true"
-                        android:text="파일럿 테스트 모드"
-                        android:textColor="#0A192F"
-                        android:textStyle="bold"
-                        android:textSize="16sp" />
-
-                    <Switch
-                        android:id="@+id/switchPilotMode"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_centerVertical="true"
-                        android:layout_alignParentEnd="true" />
-                </RelativeLayout>
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="켜두면 개입이 끝날 때마다 개입 시간(켜진 시점 ~ 꺼진 시점)과 타이핑 수를 기록합니다."
-                    android:textColor="#800A192F"
-                    android:textSize="13sp"
-                    android:layout_marginTop="4dp"
-                    android:layout_marginBottom="12dp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="현재 대상자"
-                    android:textColor="#0A192F"
-                    android:textStyle="bold"
-                    android:textSize="14sp" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="저장해 두면 이후 기록에 자동으로 붙습니다. 기록을 누르면 개별로 수정·삭제할 수 있습니다."
-                    android:textColor="#800A192F"
-                    android:textSize="12sp"
-                    android:layout_marginBottom="4dp" />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:layout_marginBottom="12dp">
-
-                    <EditText
-                        android:id="@+id/etPilotParticipant"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:hint="예: P01"
-                        android:inputType="text"
-                        android:textColor="#0A192F"
-                        android:textColorHint="#800A192F" />
-
-                    <Button
-                        android:id="@+id/btnSavePilotParticipant"
-                        android:layout_width="wrap_content"
-                        android:layout_height="44dp"
-                        android:layout_marginStart="8dp"
-                        android:paddingHorizontal="16dp"
-                        android:text="저장"
-                        android:textStyle="bold"
-                        android:background="@drawable/bg_button_blue"
-                        app:backgroundTint="@null" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvPilotSummary"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:background="#F4F6F8"
-                    android:padding="12dp"
-                    android:text="기록 없음"
-                    android:textColor="#0A192F"
-                    android:textIsSelectable="true"
-                    android:textSize="12sp"
-                    android:layout_marginBottom="8dp" />
-
-                <LinearLayout
-                    android:id="@+id/llPilotRecords"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:layout_marginBottom="12dp" />
-
-                <Button
-                    android:id="@+id/btnCopyPilotRecords"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:text="기록 복사 (TSV)"
-                    android:textStyle="bold"
-                    android:background="@drawable/bg_button_blue"
-                    app:backgroundTint="@null"
-                    android:layout_marginBottom="8dp" />
-                <Button
-                    android:id="@+id/btnDeleteSelectedPilotRecords"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:text="선택한 기록 삭제"
-                    android:textStyle="bold"
-                    android:background="@drawable/bg_button_blue"
-                    app:backgroundTint="@null" />
-            </LinearLayout>
-
-            <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DDDDDD" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:padding="16dp">
-
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
@@ -270,6 +148,7 @@
             <View android:layout_width="match_parent" android:layout_height="1dp" android:background="#DDDDDD" />
 
             <LinearLayout
+                android:id="@+id/llStageSettings"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
@@ -278,7 +157,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="개입 타입 변경"
+                    android:text="실험 단계 변경"
                     android:textColor="#0A192F"
                     android:textStyle="bold"
                     android:textSize="16sp"
@@ -286,15 +165,15 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="참여자에게 노출되는 개입 화면 타입을 바꿉니다 (0, 1, 2)."
+                    android:text="1 Baseline · 2 Number Input · 3 Self-Affirmation · 4 Self-Justification\n평소에는 관리자 페이지에서 원격으로 바꿉니다."
                     android:textColor="#800A192F"
                     android:textSize="13sp"
                     android:layout_marginBottom="12dp" />
                 <EditText
-                    android:id="@+id/etTypeInput"
+                    android:id="@+id/etStageInput"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:hint="0, 1, 2 입력"
+                    android:hint="1, 2, 3, 4 입력"
                     android:textStyle="bold"
                     android:textColor="#0A192F"
                     android:textColorHint="#800A192F"
@@ -302,10 +181,10 @@
                     android:gravity="center"
                     android:layout_marginBottom="12dp" />
                 <Button
-                    android:id="@+id/btnSaveType"
+                    android:id="@+id/btnSaveStage"
                     android:layout_width="match_parent"
                     android:layout_height="50dp"
-                    android:text="타입 저장"
+                    android:text="단계 저장"
                     android:textStyle="bold"
                     android:background="@drawable/bg_button_blue"
                     app:backgroundTint="@null" />

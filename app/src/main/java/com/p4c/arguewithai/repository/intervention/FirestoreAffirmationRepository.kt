@@ -1,5 +1,6 @@
 package com.p4c.arguewithai.repository.intervention
 
+import com.p4c.arguewithai.app.ExperimentModePrefs
 import com.p4c.arguewithai.repository.ParticipantId
 import com.p4c.arguewithai.utils.SystemTimeProvider
 import com.p4c.arguewithai.utils.TimeProvider
@@ -29,12 +30,15 @@ class FirestoreAffirmationRepository(
     private fun userRoot() = db.collection(FirebaseConfig.ROOT_COLLECTION).document(uid())
 
     private fun chatSessionDoc(sessionId: String) =
-        userRoot().collection(FirebaseConfig.User.AFFIRMATION).document(sessionId)
+        // users/{참여자 ID}/Field/affirmation/chats/{sessionId}
+        userRoot().collection(FirebaseConfig.FIELD).document(FirebaseConfig.User.AFFIRMATION)
+            .collection(FirebaseConfig.CHATS).document(sessionId)
 
     private fun chatMessagesCol(sessionId: String) =
         chatSessionDoc(sessionId).collection(FirebaseConfig.User.Affirmation.MESSAGES)
 
     suspend fun updateMessage(msg: AffirmationMessage, order: Int) {
+        if (!ExperimentModePrefs.isRecording()) return // 사전 실험 중에는 저장하지 않음
         val docId = order.toString()
         val ms = time.nowMs()
 
@@ -58,6 +62,7 @@ class FirestoreAffirmationRepository(
         updateMessage(AffirmationMessage(sessionId = sessionId, sender = sender, text = text), order)
 
     override suspend fun logStart(sessionId: String) {
+        if (!ExperimentModePrefs.isRecording()) return // 사전 실험 중에는 저장하지 않음
         val ms = time.nowMs()
         val data = mapOf(
             "start" to mapOf(
@@ -71,14 +76,17 @@ class FirestoreAffirmationRepository(
         sessionId: String,
         finished: Boolean,
         method: ExitMethod,
-        note: String?
+        note: String?,
+        totalChars: Int?
     ) {
+        if (!ExperimentModePrefs.isRecording()) return // 사전 실험 중에는 저장하지 않음
         val ms = time.nowMs()
         val data = mapOf(
             "exit" to mapOf(
                 "finished" to finished,
                 "method" to method.name,
                 "note" to note,
+                "totalChars" to totalChars,
                 "atMs" to ms,
                 "at" to Timestamp(ms / 1000, ((ms % 1000) * 1_000_000).toInt())
             )

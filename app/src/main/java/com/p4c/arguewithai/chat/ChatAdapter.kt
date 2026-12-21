@@ -1,5 +1,10 @@
 package com.p4c.arguewithai.chat
 
+import android.graphics.Color
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -7,6 +12,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.p4c.arguewithai.R
+import com.p4c.arguewithai.chat.prompts.AffirmationPrompts
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -19,6 +25,22 @@ class ChatAdapter(
         private const val TYPE_OUT = 1
         private const val TYPE_IN = 2
         private const val MINUTE_MS = 60_000L
+
+        /** 예시 문구 글씨 크기 (본문 대비) 와 색 (TypeOut hint 색 #8b8b8b) */
+        private const val HINT_SIZE_RATIO = 0.85f
+        private val HINT_COLOR = Color.parseColor("#8B8B8B")
+
+        /** 챗봇 메시지 안의 예시 문구(AffirmationPrompts.ACTION_EXAMPLE)만 작은 회색 글씨로 보여 준다. */
+        private fun styleHint(text: String): CharSequence {
+            val hint = AffirmationPrompts.ACTION_EXAMPLE
+            val start = text.indexOf(hint)
+            if (start < 0) return text
+            val end = start + hint.length
+            return SpannableString(text).apply {
+                setSpan(RelativeSizeSpan(HINT_SIZE_RATIO), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(HINT_COLOR), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
     }
 
     private val timeFormat = SimpleDateFormat("a h:mm", Locale.KOREA).apply {
@@ -88,7 +110,7 @@ class ChatAdapter(
             tvMessage.visibility = View.VISIBLE
             ivTyping.visibility = View.GONE
 
-            tvMessage.text = text
+            tvMessage.text = styleHint(text)
             tvTime.text = timeText
             tvTime.visibility = if (showTime) View.VISIBLE else View.GONE
         }

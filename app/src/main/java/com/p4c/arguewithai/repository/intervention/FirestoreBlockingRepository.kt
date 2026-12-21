@@ -1,5 +1,6 @@
 package com.p4c.arguewithai.repository.intervention
 
+import com.p4c.arguewithai.app.ExperimentModePrefs
 import com.p4c.arguewithai.repository.ParticipantId
 import com.p4c.arguewithai.utils.SystemTimeProvider
 import com.p4c.arguewithai.utils.TimeProvider
@@ -28,12 +29,15 @@ class FirestoreBlockingRepository(
     private fun userRoot() = db.collection(FirebaseConfig.ROOT_COLLECTION).document(uid())
 
     private fun chatSessionDoc(sessionId: String) =
-        userRoot().collection(FirebaseConfig.User.BLOCKING).document(sessionId)
+        // users/{참여자 ID}/Field/blocking/chats/{sessionId}
+        userRoot().collection(FirebaseConfig.FIELD).document(FirebaseConfig.User.BLOCKING)
+            .collection(FirebaseConfig.CHATS).document(sessionId)
 
     private fun chatMessagesCol(sessionId: String) =
         chatSessionDoc(sessionId).collection(FirebaseConfig.User.Blocking.MESSAGES)
 
     suspend fun updateMessage(msg: BlockingMessage, order: Int) {
+        if (!ExperimentModePrefs.isRecording()) return // 사전 실험 중에는 저장하지 않음
         val docId = order.toString()
         val ms = time.nowMs()
 
@@ -50,6 +54,7 @@ class FirestoreBlockingRepository(
     }
     /** Number Input Task(RuleBasedChatbotActivity) 대화 로그: question / answer */
     override suspend fun updateMessage(sessionId: String, sender: Sender, text: String, order: Int) {
+        if (!ExperimentModePrefs.isRecording()) return // 사전 실험 중에는 저장하지 않음
         val ms = time.nowMs()
         val payload = hashMapOf<String, Any>(
             "updatedAt" to ms,
@@ -67,6 +72,7 @@ class FirestoreBlockingRepository(
     }
 
     override suspend fun logStart(sessionId: String) {
+        if (!ExperimentModePrefs.isRecording()) return // 사전 실험 중에는 저장하지 않음
         val ms = time.nowMs()
         val data = mapOf(
             "start" to mapOf(
@@ -80,14 +86,17 @@ class FirestoreBlockingRepository(
         sessionId: String,
         finished: Boolean,
         method: ExitMethod,
-        note: String?
+        note: String?,
+        totalChars: Int?
     ) {
+        if (!ExperimentModePrefs.isRecording()) return // 사전 실험 중에는 저장하지 않음
         val ms = time.nowMs()
         val data = mapOf(
             "exit" to mapOf(
                 "finished" to finished,
                 "method" to method.name,
                 "note" to note,
+                "totalChars" to totalChars,
                 "atMs" to ms,
                 "at" to Timestamp(ms / 1000, ((ms % 1000) * 1_000_000).toInt())
             )
